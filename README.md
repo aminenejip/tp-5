@@ -1,86 +1,34 @@
-# TP5 - Configuration centralisee avec Spring Cloud Config
+# TP5 — Configuration centralisée avec Spring Cloud Config
 
-Projet issu du TP4, implemente avec Spring Boot 4.0.9 et Spring Cloud 2025.1.2.
+## Présentation et architecture
 
-## Architecture
+Ce projet prolonge le TP4 : Spring Cloud Config centralise dans un dépôt Git voisin les propriétés métier et les réglages partagés. Les clients récupèrent leur configuration au démarrage et peuvent la recharger avec Actuator. Le projet comprend cinq modules Maven et s’exécute en six programmes, car `calcul-service` a deux instances.
 
-| Service | Port | Role |
+| Programme | Port | Profil / rôle |
 |---|---:|---|
-| eureka-service | 8761 | Annuaire Eureka |
-| config-service | 9999 | Serveur Spring Cloud Config |
-| calcul-service | 8081 | Instance dev |
-| calcul-service | 8083 | Instance prod |
-| historique-service | 8082 | Historique, profil dev |
-| gateway-service | 8888 | Passerelle |
+| `eureka-service` | 8761 | Annuaire Eureka |
+| `config-service` | 9999 | Serveur Spring Cloud Config, adossé au dépôt Git |
+| `gateway-service` | 8888 | Passerelle et routage vers les services |
+| `calcul-service` | 8081 | Instance du profil `dev` |
+| `calcul-service` | 8083 | Instance du profil `prod` |
+| `historique-service` | 8082 | Profil `dev` |
 
-Ordre de lancement : Eureka, Config Server, instances calcul, historique, gateway.
+Les modules utilisent Java 21, Spring Boot 4.0.9 et Spring Cloud 2025.1.2. Démarrer dans l’ordre : Eureka, Config Server, les deux instances de calcul, historique, puis la passerelle.
 
-## Partie A - Conception
+Depuis la racine du projet, le Config Server utilise par défaut le dépôt voisin `file:../calculatrice-config-repo`, la branche `master` et le chemin de recherche `.`. Ces valeurs peuvent être remplacées par variables d’environnement :
 
-- **A.4.1** : `spring.config.import` est resolu au debut du cycle de Bootstrap/EnvironmentPostProcessor, avant la creation des beans et du client Eureka. Les services connaissent donc l'adresse du serveur pour recuperer leur configuration Eureka.
-- **A.4.2** : Si le Config Server tombe apres le demarrage, les clients continuent avec leur environnement charge en memoire. Au redemarrage avec `optional:`, l'import est absent et une injection `@Value("${calcul.max-operande}")` peut echouer avec `Could not resolve placeholder`.
-- **A.4.3** : Via la passerelle, le load balancer alterne entre l'instance 8081 rafraichie et l'instance 8083 non rafraichie. Cela provoque une incoherence temporaire entre instances.
-
-## Partie B
-
-- **B.1** : Les instances utilisent `${spring.application.name}:${server.port}`. Elles declarent respectivement `calcul-service:8081` et `calcul-service:8083`; les valeurs viennent de leur configuration locale et de leurs arguments.
-
-## Partie C
-
-- **C.1** : L'instance dev charge `100` depuis `calcul-service-dev.properties`, qui l'emporte sur `calcul-service.properties`.
-- **C.2** : Une erreur sur `spring.application.name` est un inconvenient: le service peut demarrer avec les seules proprietes communes sans charger sa configuration specifique.
-
-## Partie D
-
-- **D.1** : Les proprietes locales `server.port` et `spring.application.name` gagnent sur les memes noms eventuels du depot. `/actuator/env/{prop}` affiche `application.properties` ou `commandLineArgs` comme source gagnante.
-- **D.2** : Sans `optional:`, Spring echoue au demarrage avec `ConfigDataResourceNotFoundException` si le serveur est indisponible. C'est le comportement fail-fast, plus explicite et preferable en production.
-- **D.3** : La configuration peut etre protegee en desactivant le routage du config-service depuis la passerelle, et en chiffant les secrets du depot avec `{cipher}` via les endpoints `/encrypt` et `/decrypt`.
-
-## Partie E
-
-- **E.1** : Le Config Server est sans etat vis-a-vis des proprietes: il lit le depot pour chaque requete. La mise en cache se fait dans l'environnement du client.
-- **E.2** : L'endpoint refresh recharge les beans adaptes:
-
-| Mecanisme | Rechargement |
+| Variable | Valeur par défaut |
 |---|---|
-| `@Value` dans `@RefreshScope` | Oui |
-| `@Value` dans un bean ordinaire | Non |
-| Attribut `@ConfigurationProperties` | Oui |
+| `CONFIG_GIT_URI` | `file:../calculatrice-config-repo` |
+| `CONFIG_GIT_DEFAULT_LABEL` | `master` |
+| `CONFIG_GIT_SEARCH_PATHS` | `.` |
+| `EUREKA_SERVICE_URL` | `http://localhost:8761/eureka` |
 
-Utiliser `@ConfigurationProperties` pour les groupes dynamiques ou `@RefreshScope` sur les beans utilisant `@Value`.
+Le Config Server clone le dépôt au démarrage : une URI invalide ou un dépôt inaccessible empêche son démarrage. Pour un dépôt privé, fournir `SPRING_CLOUD_CONFIG_SERVER_GIT_USERNAME` et `SPRING_CLOUD_CONFIG_SERVER_GIT_PASSWORD` comme secrets d’environnement, jamais dans l’URI ni dans les fichiers suivis.
 
-- **E.3** : Un depot local ne prend en compte que les fichiers valides dans `HEAD`. Une modification non committee ne change ni les valeurs ni la version. Meme principe avec un depot distant: seul un commit pousse fournit les nouvelles valeurs.
+## Historique Git du dépôt de configuration
 
-## Partie F
-
-- **F.1** : `calculatrice.equipe` et `eureka.instance.*` viennent de `application.properties` commun. Ils ne doivent pas etre dupliques dans les profils.
-- **F.2** : Pour definir les leases plus longs en production, ajouter `application-prod.properties`:
-
-```properties
-eureka.instance.lease-renewal-interval-in-seconds=30
-eureka.instance.lease-expiration-duration-in-seconds=90
-```
-
-## Questions de synthese
-
-1. **Tableau A.3** : Ce TP couvre les 6 programmes, leur depot Git, les dependances Maven, la suppression des proprietes locales communes, le refresh, les profils, l'historique Git, les deux mecanismes de rechargement, Swagger/Actuator et l'ordre de lancement.
-2. **Trajet historique dev** : lecture du fichier local -> import de la configuration port 9999 -> requete `/historique-service/dev` -> lecture des trois niveaux de proprietes -> fusion avec `3` prioritaire -> creation de `HistoriqueParams` -> enregistrement Eureka -> demarrage sur 8082.
-3. **Trois proprietes locales obligatoires** : `spring.application.name`, `spring.config.import` et `server.port`.
-4. **`optional:`** : avantage de tolérance au demarrage; inconvenient de masquer l'indisponibilite et de produire des erreurs tardives. En production, preferer le fail-fast sans `optional:`.
-5. **Spring Cloud Bus** : RabbitMQ ou Apache Kafka diffuse `busrefresh` a toutes les instances apres une seule requete.
-6. **Rechargement** : `@Value + @RefreshScope` convient a des proprietes isolees avec attention aux proxies CGLIB. `@ConfigurationProperties` fournit typage, validation, binding hierarchique et rechargement automatique.
-7. **Chiffrement** : `{cipher}` est dechiffre par le Config Server; les cles sont definies localement avec une cle symetrique ou un keystore asymetrique.
-8. **Gateway** : la passerelle doit ajouter le client Config et placer ses regles/routes dans `gateway-service.properties`. Eureka ne doit pas utiliser le Config Server pour lui-meme si cela cree une dependance circulaire.
-9. **Rollback** : `git revert <hash>` preserve l'historique, puis refresh chaque instance ou busrefresh avec Spring Cloud Bus.
-10. **Mode native** : il perd l'historique Git, les auteurs, les branches/tags et git revert. Il reste utile localement ou avec une autre gestion externe.
-
-## Historique du depot de configuration
-
-Commande executee depuis la racine de `calculatrice-spring-cloud` :
-
-```powershell
-git -C ..\calculatrice-config-repo log --oneline
-```
+Sortie réelle de `git -C ..\calculatrice-config-repo log --oneline` :
 
 ```text
 7e7763d Restaure la limite par defaut de calcul-service
@@ -89,27 +37,101 @@ b3eedc5 Limite d'historique-service abaissee a 2, nom d'equipe modifie
 3b0b1a8 Configuration initiale de la calculatrice
 ```
 
-## Commandes de compilation et lancement
+Le dépôt de configuration voisin est également fourni sous forme d’archive `calculatrice-config-repo.zip` à la racine du projet.
 
-```bash
-mvn clean package -DskipTests
+## Captures d’écran — résultats finaux uniquement
 
-java -jar eureka-service/target/eureka-service-0.0.1-SNAPSHOT.jar
-java -jar config-service/target/config-service-0.0.1-SNAPSHOT.jar
-java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
-java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --server.port=8083 --spring.profiles.active=prod
-java -jar historique-service/target/historique-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
-java -jar gateway-service/target/gateway-service-0.0.1-SNAPSHOT.jar
-```
+Déposer les cinq images dans `captures/` :
 
-## Livrables
+1. Tableau de bord Eureka : quatre services enregistrés et deux instances `CALCUL-SERVICE`.
 
-- Depot voisin: `C:/education/microservice/calculatrice-config-repo`
-- Archive: `calculatrice-config-repo.zip` a la racine du projet
-- Captures d'ecran a ajouter (les six groupes de preuves demandes) :
-  - [ ] Tableau de bord Eureka (`http://localhost:8761`) montrant `CALCUL-SERVICE` avec ses deux instances UP (8081 et 8083), ainsi que `CONFIG-SERVICE`, `HISTORIQUE-SERVICE` et `GATEWAY-SERVICE`.
-  - [ ] Configuration centralisee et provenance : reponse de `GET http://localhost:9999/calcul-service/default` (version Git et sources de proprietes) et resultat de `GET /actuator/env/calcul.max-operande` sur calcul-service.
-  - [ ] Refresh E.2 : resultat de `POST /actuator/refresh` sur 8081, avec `GET /calcul/config` avant et apres montrant la nouvelle valeur; montrer aussi que 8083 ne change qu'apres son propre refresh.
-  - [ ] Gateway / Swagger (D.6 et F.2) : Swagger UI et `GET /actuator/gateway/routes`, puis deux reponses consecutives de `GET /calcul-service/calcul/config` faisant apparaitre les profils dev/8081 et prod/8083; inclure `GET /historique-service/operations/config`.
-  - [ ] Tableaux de requetes des etapes C.5, D.4, D.5, D.6, E.1, E.3, F.1, F.2 et F.3 : pour chaque preuve, afficher la requete, le statut HTTP et le corps; inclure le test de la limite d'historique E.3 (creation 201, refus 409, suppression 204, nouvelle creation 201).
-  - [ ] Les six consoles (ou la fenetre Services IntelliJ) montrant les demarrages sur 8761, 9999, 8081, 8083, 8082 et 8888, et les profils actifs dev/prod/dev des trois clients.
+   ![Tableau de bord Eureka](captures/01-eureka.png)
+
+2. Fenêtre Services ou consoles : les six ports démarrés et `Located environment` indiquant les profils `dev` et `prod`.
+
+   ![Consoles des six programmes et profils actifs](captures/02-consoles.png)
+
+3. Swagger UI : réponse de `POST /actuator/refresh` et changement de configuration.
+
+   ![Refresh Actuator et configuration mise à jour](captures/03-refresh-swagger.png)
+
+4. Passerelle : deux réponses alternant entre `GET /calcul-service/calcul/config` en profil `dev` (8081) et `prod` (8083).
+
+   ![Configurations dev et prod via la passerelle](captures/04-gateway-profils.png)
+
+5. Swagger UI de `historique-service` en profil `dev` : `maxOperations=3` ou erreur HTTP `409` lorsque la limite est atteinte.
+
+   ![Historique en profil dev et limite d’opérations](captures/05-historique-dev.png)
+
+## Réponses aux questions du TP5
+
+### Partie A — A.4 : questions 1 à 3
+
+1. `historique-service` doit connaître l’adresse du Config Server avant de pouvoir lui demander sa configuration. Eureka ne peut pas fournir cette adresse à ce stade : pour découvrir des services dans Eureka, le client doit déjà disposer de la configuration lui indiquant comment joindre l’annuaire.
+2. Si le Config Server tombe après le démarrage, les calculs continuent avec la configuration déjà chargée en mémoire. En revanche, un redémarrage pendant la panne ne peut pas récupérer la configuration distante ; avec `optional:`, l’import est ignoré, mais les propriétés obligatoires absentes peuvent ensuite faire échouer le démarrage (par exemple lors de l’injection de `calcul.max-operande`).
+3. Après le refresh de 8081, cette instance renvoie la nouvelle configuration, tandis que 8083 garde l’ancienne. La passerelle peut router vers l’une ou l’autre : ses réponses alternent donc entre deux états, ce qui crée une incohérence temporaire jusqu’au refresh de 8083.
+
+### Partie B — B.1
+
+La propriété partagée `eureka.instance.instance-id=${spring.application.name}:${server.port}` est interpolée par chaque client avec son environnement local : les instances déclarent respectivement `calcul-service:8081` et `calcul-service:8083`. Le nom et le port sont définis localement ou par arguments de lancement, pas substitués par le Config Server.
+
+### Partie C — C.1 et C.2
+
+- **C.1** : en profil `dev`, le client retient `calcul.max-operande=100` dans `calcul-service-dev.properties`, plutôt que `1000` dans `calcul-service.properties`. La source la plus spécifique au profil prime sur la source générale.
+- **C.2** : ne pas renvoyer d’erreur pour un service inconnu permet une configuration commune et des déploiements souples. En contrepartie, une faute dans `spring.application.name` peut empêcher le chargement des propriétés propres au service et n’être détectée que plus tard, par exemple si une propriété requise manque.
+
+### Partie D — D.1 à D.3
+
+- **D.1** : `server.port` et `spring.application.name` ne figurent pas dans les sources Git actuelles. La réponse Config Server pour `calcul-service` ne fournit donc pas ces propriétés ; le client conserve les valeurs de sa configuration locale et de ses arguments de lancement.
+- **D.2** : avec le Config Server arrêté, `optional:` autorise l’application à poursuivre le chargement sans configuration distante ; elle échoue ensuite si une propriété requise n’est pas disponible. Sans `optional:`, le chargement de la configuration échoue immédiatement, avant la création du contexte applicatif, avec une erreur de ressource/config distante introuvable. `optional:` tolère une panne au démarrage de l’import, mais ne garantit pas que l’application puisse fonctionner sans les propriétés nécessaires.
+- **D.3** : ne pas exposer de route publique vers `config-service` par la passerelle et protéger l’accès au serveur par authentification/autorisation. Pour les secrets stockés dans Git, utiliser les valeurs `{cipher}` et garder la clé de chiffrement hors du dépôt. Le Config Server les déchiffre lorsqu’il fournit la configuration : cela protège le dépôt, mais ne remplace pas le contrôle d’accès au serveur.
+
+### Partie E — E.1 à E.3
+
+- **E.1** : le Config Server ne conserve pas un environnement métier à recharger ; il lit le dépôt Git lorsqu’un client demande sa configuration. Le refresh concerne donc le client, qui redemande les propriétés et reconstruit son environnement.
+- **E.2** :
+
+  | Façon de lire une propriété | Valeur après `POST /actuator/refresh` |
+  |---|---|
+  | `@Value` dans un bean annoté `@RefreshScope` | Mise à jour après recréation du bean |
+  | `@Value` dans un bean ordinaire | Garde la valeur injectée au démarrage |
+  | Attribut d’un bean `@ConfigurationProperties` | Rebinding avec la nouvelle configuration |
+
+  Pour un groupe de paramètres susceptible d’évoluer à chaud, préférer un bean `@ConfigurationProperties`; pour quelques valeurs isolées, `@Value` avec `@RefreshScope` convient.
+- **E.3** : le backend Git sert la configuration validée dans `HEAD`. Une modification non commitée du répertoire de travail n’apparaît donc pas dans la réponse du serveur, ne change pas `version` et n’est pas appliquée au client par refresh. Après commit, une nouvelle requête puis le refresh du client rendent les valeurs visibles.
+
+### Partie F — F.1 et F.2
+
+- **F.1** : `calculatrice.equipe` et les propriétés `eureka.instance.*` proviennent de `application.properties` commun dans le dépôt. Elles sont fusionnées avec les propriétés de `calcul-service-prod.properties` et n’ont pas à être recopiées dans le fichier de profil.
+- **F.2** : créer `application-prod.properties` dans le dépôt et y mettre :
+
+  ```properties
+  eureka.instance.lease-renewal-interval-in-seconds=30
+  ```
+
+  Cette propriété propre au profil `prod` remplace la valeur commune de 5 secondes sans modifier les autres profils.
+
+### Questions de synthèse — 1 à 11
+
+1. **Différences TP4/TP5 et étapes observées** : ajout de `config-service` et du dépôt Git (B.1, C.1) ; dépendances Config Client et Actuator (D.1, D.5) ; déplacement des propriétés vers Git et centralisation des réglages communs (B.1, D.2) ; modification à chaud et refresh (E.1–E.3) ; profils `dev`/`prod` (F.1–F.2) ; versionnement et historique Git (B.2, E.1) ; lecture via `@RefreshScope` et `@ConfigurationProperties` (D.3, D.5, E.2) ; Actuator sur les clients et nouvel ordre de lancement (D.2, E.2, F.3).
+2. **Démarrage d’`historique-service` en `dev`** : l’application lit ses propriétés locales, dont `spring.application.name`, `server.port`, le profil et `spring.config.import`. Elle contacte ensuite Config Server sur 9999, qui lit le dépôt et renvoie les sources applicables : `historique-service-dev.properties`, `historique-service.properties`, puis `application.properties`. La valeur prioritaire est `historique.max-operations=3`, issue du fichier `dev`. Avec les réglages Eureka ainsi reçus, le client s’enregistre ensuite auprès d’Eureka sur 8761 avec l’identifiant `historique-service:8082`, puis termine son démarrage.
+3. **Propriétés à garder en local** : `spring.application.name` identifie le service demandé au Config Server ; `spring.config.import` indique comment joindre ce serveur avant que les propriétés distantes soient chargées ; `server.port` fixe le port d’écoute local et distingue les instances (8081 et 8083).
+4. **Préfixe `optional:`** : avantage, l’import distant manquant ne bloque pas immédiatement le chargement de l’application ; inconvénient, l’application peut démarrer sans configuration nécessaire ou échouer plus tard sur une propriété manquante. En production, choisir le démarrage fail-fast sans `optional:` lorsque la configuration centrale est indispensable.
+5. **Spring Cloud Bus** : ajouter Spring Cloud Bus et un broker partagé tel que RabbitMQ ou Kafka. Un appel à `POST /actuator/busrefresh` diffuse la demande de rafraîchissement aux instances abonnées, au lieu d’appeler `/actuator/refresh` sur chacune.
+6. **`@Value` et `@ConfigurationProperties`** : `@Value` est simple pour quelques valeurs, convertit les types usuels et nécessite `@RefreshScope` pour être recréé au refresh. `@ConfigurationProperties` regroupe des paramètres typés, permet le binding hiérarchique et la validation, et est rebindé au refresh. Préférer cette dernière approche pour une configuration structurée ; employer `@Value` pour une valeur isolée.
+7. **Chiffrement** : la clé (symétrique ou clé privée d’un keystore) est détenue et configurée côté serveur, pas dans Git. Les valeurs chiffrées avec `/encrypt` sont stockées avec le préfixe `{cipher}` ; Config Server les déchiffre avant de les transmettre aux clients. `/decrypt` sert à déchiffrer une valeur via le serveur et doit lui aussi être protégé.
+8. **Passerelle et annuaire** : pour centraliser la configuration de la passerelle, ajouter `spring-cloud-starter-config`, définir localement `spring.application.name=gateway-service` et `spring.config.import=optional:configserver:http://localhost:9999` dans `application.yml`, puis ajouter ses réglages à `gateway-service.properties` dans le dépôt. Cela permet de centraliser et de modifier ses réglages sans rebâtir le JAR. Eureka pourrait techniquement être configuré ainsi, mais ce n’est pas souhaitable : il doit être disponible avant le Config Server et ne peut dépendre d’un service dont le démarrage dépend de lui.
+9. **Retour arrière** : exécuter `git revert <hash>` pour créer un nouveau commit qui annule la mauvaise modification sans réécrire l’historique, puis rafraîchir chaque instance concernée. Il faut donc une requête par instance (`POST /actuator/refresh`), sauf si Spring Cloud Bus diffuse le refresh.
+10. **Mode `native`** : il permet au Config Server de lire un répertoire sans Git, ce qui peut suffire pour un développement local simple. On perd notamment les commits, l’auteur et la date des changements, les branches/tags, la traçabilité et le retour arrière direct par `git revert`.
+11. **Construction et lancement sans IntelliJ** : depuis la racine, une seule commande Maven construit les cinq modules. Lancer ensuite les six JAR dans six terminaux, dans cet ordre :
+
+    ```bash
+    mvn clean package
+
+    java -jar eureka-service/target/eureka-service-0.0.1-SNAPSHOT.jar
+    java -jar config-service/target/config-service-0.0.1-SNAPSHOT.jar
+    java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
+    java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --server.port=8083 --spring.profiles.active=prod
+    java -jar historique-service/target/historique-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
+    java -jar gateway-service/target/gateway-service-0.0.1-SNAPSHOT.jar
+    ```
